@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#edf3ee">
-<title>日语制卡工作台 v1.4.2</title>
+<title>日语制卡工作台 v1.4.4</title>
 <style>
 :root{
   color-scheme:light;
@@ -617,89 +617,37 @@ function formatRubyReading(reading, rubyCloze) {
 }
 
 function buildKanjiOnlyRubyHtml(word, reading, rubyCloze = true, hanziCloze = false) {
-  const normalizedReading = katakanaToHiragana(String(reading || '')).replace(/\s+/gu, '');
-  if (!normalizedReading) return buildKanjiOnlyHanziHtml(word, hanziCloze);
-
-  const parts = String(word).match(/[\p{Script=Han}]+|[\p{Script=Hiragana}\p{Script=Katakana}]+|[^\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu) || [];
-  let readingCursor = 0;
-  let pendingKanji = '';
-  let output = '';
-
-  for (const part of parts) {
-    if (/^[\p{Script=Han}]+$/u.test(part)) {
-      pendingKanji += part;
-      continue;
-    }
-
-    if (/^[\p{Script=Hiragana}\p{Script=Katakana}]+$/u.test(part)) {
-      const kana = katakanaToHiragana(part);
-      const matchIndex = normalizedReading.indexOf(kana, readingCursor);
-      if (matchIndex < 0) {
-        return buildKanjiOnlyHanziHtml(word, hanziCloze);
-      }
-
-      const kanjiReading = normalizedReading.slice(readingCursor, matchIndex);
-      if (pendingKanji) {
-        output += kanjiReading
-          ? `<ruby>${formatKanjiSurface(pendingKanji, hanziCloze)}<rt>${formatRubyReading(kanjiReading, rubyCloze)}</rt></ruby>`
-          : formatKanjiSurface(pendingKanji, hanziCloze);
-        pendingKanji = '';
-      }
-      output += escapeHtml(part);
-      readingCursor = matchIndex + kana.length;
-      continue;
-    }
-
-    output += escapeHtml(part);
-  }
-
-  if (pendingKanji) {
-    const remainingReading = normalizedReading.slice(readingCursor);
-    output += remainingReading
-      ? `<ruby>${formatKanjiSurface(pendingKanji, hanziCloze)}<rt>${formatRubyReading(remainingReading, rubyCloze)}</rt></ruby>`
-      : formatKanjiSurface(pendingKanji, hanziCloze);
-  }
-
-  return output || buildKanjiOnlyHanziHtml(word, hanziCloze);
+  return buildKanjiOnlyRubyHtmlFromReadings(word, getKanjiRunReadings(word, reading), rubyCloze, hanziCloze);
 }
 
 function getKanjiRunReadings(word, reading) {
-  const normalizedReading = katakanaToHiragana(String(reading || '')).replace(/\s+/gu, '');
-  if (!normalizedReading) return null;
-
+  const normalized = katakanaToHiragana(String(reading || '')).replace(/\s+/gu, '');
+  if (!normalized || containsKanji(normalized)) return null;
   const parts = String(word).match(/[\p{Script=Han}]+|[\p{Script=Hiragana}\p{Script=Katakana}]+|[^\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu) || [];
-  const readings = [];
-  let cursor = 0;
-  let hasPendingKanji = false;
-
-  for (const part of parts) {
-    if (/^[\p{Script=Han}]+$/u.test(part)) {
-      hasPendingKanji = true;
-      continue;
-    }
-
-    if (/^[\p{Script=Hiragana}\p{Script=Katakana}]+$/u.test(part)) {
-      const kana = katakanaToHiragana(part);
-      const matchIndex = normalizedReading.indexOf(kana, cursor);
-      if (matchIndex < 0) return null;
-      if (hasPendingKanji) {
-        const kanjiReading = normalizedReading.slice(cursor, matchIndex);
-        if (!kanjiReading) return null;
-        readings.push(kanjiReading);
-        hasPendingKanji = false;
+  // Align the complete reading, including the final okurigana. Backtrack if a
+  // kana sequence also occurs inside a kanji reading (e.g. 可愛い / かわいい).
+  const failed = new Set();
+  function align(index, cursor) {
+    if (index === parts.length) return cursor === normalized.length ? [] : null;
+    const key = `${index}:${cursor}`;
+    if (failed.has(key)) return null;
+    const part = parts[index];
+    if (/^\p{Script=Han}+$/u.test(part)) {
+      for (let end = cursor + 1; end <= normalized.length; end++) {
+        const rest = align(index + 1, end);
+        if (rest !== null) return [normalized.slice(cursor, end), ...rest];
       }
-      cursor = matchIndex + kana.length;
+    } else {
+      const literal = katakanaToHiragana(part);
+      if (normalized.startsWith(literal, cursor)) {
+        const rest = align(index + 1, cursor + literal.length);
+        if (rest !== null) return rest;
+      }
     }
+    failed.add(key);
+    return null;
   }
-
-  if (hasPendingKanji) {
-    const remaining = normalizedReading.slice(cursor);
-    if (!remaining) return null;
-    readings.push(remaining);
-  }
-
-  const expectedCount = parts.filter(part => /^[\p{Script=Han}]+$/u.test(part)).length;
-  return readings.length === expectedCount ? readings : null;
+  return align(0, 0);
 }
 
 function buildKanjiOnlyRubyHtmlFromReadings(surface, readings, rubyCloze = true, hanziCloze = false) {
@@ -752,28 +700,73 @@ function findMorphologicalCoreRanges(japanese, coreWord, tokenizer) {
     .filter(token => token.surface_form && !/^\s+$/u.test(token.surface_form));
   const sentenceTokens = tokenizeWithOffsets(japanese, tokenizer);
   if (!coreTokens.length || !sentenceTokens) return [];
-
-  const coreLemmas = coreTokens.map(getTokenLemma);
   const ranges = [];
-
-  for (let startIndex = 0; startIndex <= sentenceTokens.length - coreLemmas.length; startIndex++) {
-    let matched = true;
-    for (let offset = 0; offset < coreLemmas.length; offset++) {
-      if (getTokenLemma(sentenceTokens[startIndex + offset]) !== coreLemmas[offset]) {
-        matched = false;
-        break;
+  const kanjiRuns = text => (text.match(/\p{Script=Han}+/gu) || []).join('\u0000');
+  const coreKanji = kanjiRuns(coreWord);
+  const addRange = (start, end) => {
+    if (end > start && kanjiRuns(japanese.slice(start, end)) === coreKanji) ranges.push({ start, end });
+  };
+  const matchLemmas = lemmas => {
+    for (let index = 0; index <= sentenceTokens.length - lemmas.length; index++) {
+      if (lemmas.every((lemma, offset) => getTokenLemma(sentenceTokens[index + offset]) === lemma)) {
+        addRange(sentenceTokens[index].start, sentenceTokens[index + lemmas.length - 1].end);
       }
     }
-    if (!matched) continue;
-
-    const first = sentenceTokens[startIndex];
-    const last = sentenceTokens[startIndex + coreLemmas.length - 1];
-    ranges.push({ start: first.start, end: last.end });
+  };
+  matchLemmas(coreTokens.map(getTokenLemma));
+  for (const token of sentenceTokens) {
+    if (token.pos === '形容詞' && getTokenLemma(token) === coreWord) addRange(token.start, token.end);
   }
 
-  return ranges.filter((range, index) =>
-    index === 0 || range.start >= ranges[index - 1].end
-  );
+  // な-adjectives: IPADIC normally represents the stem as a noun with the
+  // subclass 形容動詞語幹. A dictionary-form copula/な is not part of the stem.
+  const naIndex = coreTokens.findIndex(token => token.pos_detail_1 === '形容動詞語幹');
+  if (naIndex >= 0 && naIndex < coreTokens.length - 1) {
+    const tail = coreTokens.slice(naIndex + 1).map(token => token.surface_form).join('');
+    if (/^(?:な|だ|です|である)$/u.test(tail)) {
+      matchLemmas(coreTokens.slice(0, naIndex + 1).map(getTokenLemma));
+    }
+  }
+
+  // い-adjectives: token segmentation can differ across conjugated forms.
+  // Prefer the dictionary lemma above; also match a verified adjective stem
+  // followed by an inflection at token boundaries, never an arbitrary substring.
+  const lastCore = coreTokens[coreTokens.length - 1];
+  if (lastCore.pos === '形容詞' && coreWord.endsWith('い')) {
+    const stems = [coreWord.slice(0, -1)];
+    if (coreWord.endsWith('いい')) stems.push(coreWord.slice(0, -2) + 'よ');
+    const endings = ['けれ', 'かろ', 'かっ', 'く', 'い', 'さ', 'そう', 'げ', 'み', 'め'];
+    const tokenEnds = new Set(sentenceTokens.map(token => token.end));
+    for (const token of sentenceTokens) {
+      for (const stem of stems) {
+        if (!stem || !japanese.startsWith(stem, token.start)) continue;
+        for (const ending of endings) {
+          const surface = stem + ending;
+          const end = token.start + surface.length;
+          if (!japanese.startsWith(surface, token.start) || !tokenEnds.has(end)) continue;
+          const matched = sentenceTokens.filter(item => item.start >= token.start && item.end <= end);
+          // Reject a known unrelated noun spanning the complete candidate.
+          if (matched.length === 1 && token.pos === '名詞' && token.word_type !== 'UNKNOWN' &&
+              !['さ', 'み', 'め', 'げ'].includes(ending)) continue;
+          addRange(token.start, end);
+        }
+      }
+    }
+  }
+  // Also retain exact occurrences at token boundaries when other instances
+  // of the keyword were identified by morphology.
+  const starts = new Set(sentenceTokens.map(token => token.start));
+  const ends = new Set(sentenceTokens.map(token => token.end));
+  for (let index = japanese.indexOf(coreWord); index >= 0; index = japanese.indexOf(coreWord, index + coreWord.length)) {
+    if (starts.has(index) && ends.has(index + coreWord.length)) addRange(index, index + coreWord.length);
+  }
+  // Longest non-overlapping range wins. The original kana remains untouched.
+  ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const selected = [];
+  for (const range of ranges) {
+    if (!selected.length || range.start >= selected[selected.length - 1].end) selected.push(range);
+  }
+  return selected;
 }
 
 
@@ -875,7 +868,7 @@ function buildJapaneseTextHtml(japanese, group) {
   }
 
   // Match inflected forms in the background; exact forms are rendered immediately.
-  ensureMorphologicalRuby(group, japanese);
+  if (!group._morphRubyCache?.has(key)) ensureMorphologicalRuby(group, japanese);
 
   if (japanese.includes(coreWord)) {
     const keywordHtml = reading
@@ -1073,8 +1066,7 @@ function createModule(value = '') {
     renumberCards();
     updateSummary();
     saveState();
-    newCard.querySelector('textarea').focus();
-    newCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    newCard.querySelector('textarea').focus({ preventScroll: true });
   });
 
   card.querySelector('.delete').addEventListener('click', () => {
@@ -1180,16 +1172,19 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
   readingField.classList.toggle('hidden', !containsKanji(coreWord));
   rubyClozeToggle.checked = rubyCloze !== false;
   hanziClozeToggle.checked = hanziCloze !== false;
-  backInput.addEventListener('input', () => {
+  const onBackInput = event => {
+    if (event.isComposing) return;
+    if (ensureGroupTrailingBlank(group)) {
+      renumberCards();
+      scheduleResizeExamples();
+    }
     updateGroup(group);
     updateSummary();
     saveState();
-  });
-  backInput.addEventListener('blur', () => {
-    updateGroup(group);
-    updateSummary();
-    saveState();
-  });
+  };
+  backInput.addEventListener('input', onBackInput);
+  backInput.addEventListener('compositionend', onBackInput);
+  backInput.addEventListener('blur', onBackInput);
   const onCoreInput = event => {
     if (event.isComposing) return;
     queueCoreReading(group, true);
@@ -1237,8 +1232,7 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
     updateAllGroups();
     updateSummary();
     saveState();
-    newCard.querySelector('textarea').focus();
-    newCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    newCard.querySelector('textarea').focus({ preventScroll: true });
   });
   group.querySelector('.dissolve-group').addEventListener('click', () => dissolveGroup(group));
   const area = group.querySelector('.group-examples');
@@ -1275,8 +1269,9 @@ function createGroupInList(afterEntry = null) {
   updateAllGroups();
   updateSummary();
   saveState();
-  group.querySelector('.group-back-input').focus();
-  group.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  group.querySelector('.group-back-input').focus({ preventScroll: true });
+  flushFocusCleanup();
+  fastCenterTarget(group);
   return group;
 }
 
@@ -1317,8 +1312,7 @@ function focusNextExampleCard(currentCard) {
 
   const nextTextarea = nextCard.querySelector('textarea');
   if (!nextTextarea) return;
-  nextTextarea.focus();
-  nextCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  nextTextarea.focus({ preventScroll: true });
 }
 
 function handleStudioShortcut(event) {
@@ -1373,10 +1367,13 @@ function handleStudioShortcut(event) {
 function ensureGroupTrailingBlank(group) {
   const area = group.querySelector('.group-examples');
   const cards = getCards(area);
-  if (cards.length && cards[cards.length - 1].querySelector('textarea').value.trim()) {
+  const last = cards.at(-1);
+  if ((!last && getGroupBack(group).trim()) || (last && last.querySelector('textarea').value.trim())) {
+    area.querySelector('.group-empty')?.remove();
     area.append(createModule());
-    updateGroup(group);
+    return true;
   }
+  return false;
 }
 
 function ensureTrailingBlank() {
@@ -1817,7 +1814,9 @@ function exportSignature() {
     return [entry.dataset.groupId, getGroupCoreWord(entry), getGroupBack(entry),
       reading.dataset.manual === 'true' ? reading.value : null,
       getGroupRubyCloze(entry), getGroupHanziCloze(entry),
-      getCards(entry.querySelector('.group-examples')).map(card => [card.dataset.id, card.querySelector('textarea').value])];
+      getCards(entry.querySelector('.group-examples'))
+        .filter(card => card.querySelector('textarea').value.trim())
+        .map(card => [card.dataset.id, card.querySelector('textarea').value])];
   }));
 }
 
@@ -1933,8 +1932,126 @@ function clearAll() {
   entries.querySelector('textarea').focus();
 }
 
-document.addEventListener('focusin', event => updateFocusContext(event.target), true);
-document.addEventListener('focusout', () => {
+/* Focus lifecycle: clean a group only when focus actually leaves it. */
+const pendingGroupCleanup = new Set();
+let focusCleanupTimer = 0;
+let focusCenterFrame = 0;
+let focusScrollFrame = 0;
+const FOCUS_SCROLL_MS = 110;
+let focusPointerDown = false;
+
+function compactBlankGroupCards(group) {
+  if (!group.isConnected || group.contains(document.activeElement)) return false;
+  const area = group.querySelector('.group-examples');
+  const blanks = getCards(area).filter(card => !card.querySelector('textarea').value.trim());
+  if (blanks.length < 2) return false;
+  const keep = blanks.at(-1);
+  blanks.forEach(card => { if (card !== keep) card.remove(); });
+  // Keep the one blank at the end so further typing can append normally.
+  if (keep !== area.lastElementChild) area.append(keep);
+  updateGroup(group);
+  return true;
+}
+
+function flushFocusCleanup() {
+  if (focusPointerDown || appState.drag) return;
+  let changed = false;
+  for (const group of pendingGroupCleanup) {
+    changed = compactBlankGroupCards(group) || changed;
+  }
+  pendingGroupCleanup.clear();
+  if (changed) {
+    renumberCards();
+    updateSummary();
+    scheduleResizeExamples();
+    saveState();
+  }
+}
+
+function scheduleFocusCleanup() {
+  clearTimeout(focusCleanupTimer);
+  focusCleanupTimer = setTimeout(flushFocusCleanup, 0);
+}
+
+// Use a short, fixed-duration transition instead of the browser's variable smooth scroll.
+function cancelFocusScroll() {
+  if (focusScrollFrame) cancelAnimationFrame(focusScrollFrame);
+  focusScrollFrame = 0;
+}
+
+function fastCenterTarget(target) {
+  cancelFocusScroll();
+  if (!target?.isConnected) return;
+  const scroller = document.scrollingElement;
+  if (!scroller) return;
+  const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const start = window.scrollY;
+  const rect = target.getBoundingClientRect();
+  const end = Math.max(0, Math.min(max, start + rect.top + rect.height / 2 - window.innerHeight / 2));
+  const distance = end - start;
+  if (Math.abs(distance) < 1) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    window.scrollTo({ top: end, behavior: 'instant' });
+    return;
+  }
+  const started = performance.now();
+  function step(now) {
+    focusScrollFrame = 0;
+    if (!target.isConnected || focusPointerDown || appState.drag) return;
+    const t = Math.min(1, Math.max(0, (now - started) / FOCUS_SCROLL_MS));
+    const eased = 1 - Math.pow(1 - t, 3);
+    window.scrollTo({ top: start + distance * eased, behavior: 'instant' });
+    if (t < 1) focusScrollFrame = requestAnimationFrame(step);
+  }
+  focusScrollFrame = requestAnimationFrame(step);
+}
+
+function centerFocusedExample() {
+  if (focusCenterFrame) cancelAnimationFrame(focusCenterFrame);
+  focusCenterFrame = requestAnimationFrame(() => {
+    focusCenterFrame = 0;
+    if (focusPointerDown || appState.drag) return;
+    flushFocusCleanup();
+    const textarea = document.activeElement;
+    if (!textarea?.matches('.example-card textarea') || !entries.contains(textarea)) return;
+    autoResizeExampleTextarea(textarea);
+    if (document.documentElement.scrollHeight <= window.innerHeight + 1) return;
+    fastCenterTarget(textarea);
+  });
+}
+
+document.addEventListener('pointerdown', () => {
+  focusPointerDown = true;
+  cancelFocusScroll();
+}, true);
+window.addEventListener('wheel', cancelFocusScroll, { passive: true });
+window.addEventListener('touchmove', cancelFocusScroll, { passive: true });
+function finishFocusPointer() {
+  focusPointerDown = false;
+  scheduleFocusCleanup();
+  // If a pointer focus change happened, center after the click (not mid-click).
+  if (focusCenterFrame) centerFocusedExample();
+  else if (pendingPointerCenter) centerFocusedExample();
+  pendingPointerCenter = false;
+}
+let pendingPointerCenter = false;
+document.addEventListener('pointerup', finishFocusPointer, true);
+document.addEventListener('pointercancel', finishFocusPointer, true);
+window.addEventListener('blur', () => { focusPointerDown = false; cancelFocusScroll(); scheduleFocusCleanup(); });
+document.addEventListener('focusin', event => {
+  cancelFocusScroll();
+  updateFocusContext(event.target);
+  if (event.target.matches?.('.example-card textarea')) {
+    if (focusPointerDown) pendingPointerCenter = true;
+    else centerFocusedExample();
+  } else pendingPointerCenter = false;
+}, true);
+document.addEventListener('focusout', event => {
+  const group = event.target.closest?.('.group-card');
+  if (group && !group.contains(event.relatedTarget)) {
+    pendingGroupCleanup.add(group);
+    scheduleFocusCleanup();
+  }
   Promise.resolve().then(() => updateFocusContext(document.activeElement));
 }, true);
 window.addEventListener('keydown', handleStudioShortcut, true);
