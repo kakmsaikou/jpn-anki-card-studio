@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#edf3ee">
-<title>日语制卡工作台 v1.4.1</title>
+<title>日语制卡工作台 v1.4.2</title>
 <style>
 :root{
   color-scheme:light;
@@ -436,6 +436,12 @@ function katakanaToHiragana(value) {
   }).join('');
 }
 
+// On GitHub Pages, use versioned assets bundled at deployment time.
+// A directly opened HTML file retains the original online fallback.
+const KUROMOJI_BASE = location.protocol === 'file:'
+  ? 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/'
+  : new URL('./vendor/kuromoji-0.1.2/', location.href).href;
+
 function loadKuromojiLibrary() {
   if (window.kuromoji) return Promise.resolve(window.kuromoji);
   if (!appState.kuromojiScriptPromise) {
@@ -448,7 +454,7 @@ function loadKuromojiLibrary() {
         else resolve(window.kuromoji);
       };
       const timer = setTimeout(() => finish(new Error('注音组件加载超时。')), 15000);
-      script.src = 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/build/kuromoji.js';
+      script.src = KUROMOJI_BASE + 'build/kuromoji.js';
       script.onload = () => finish(window.kuromoji ? null : new Error('注音组件初始化失败。'));
       script.onerror = () => finish(new Error('无法下载日语注音组件。'));
       document.head.append(script);
@@ -466,7 +472,9 @@ function getJapaneseTokenizer() {
       const timer = setTimeout(() => reject(new Error('词典加载超时。')), 30000);
       try {
         library.builder({
-          dicPath: 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/dict/'
+          dicPath: location.protocol === 'file:'
+            ? KUROMOJI_BASE + 'dict/'
+            : './vendor/kuromoji-0.1.2/dict/'
         }).build((error, tokenizer) => {
           clearTimeout(timer);
           if (error || !tokenizer) reject(error || new Error('词典初始化失败。'));
@@ -1959,6 +1967,8 @@ renumberCards();
 updateAllGroups();
 updateSummary();
 saveState();
+// Start fetching immediately after the initial UI has been built. Never block input.
+setTimeout(() => { getJapaneseTokenizer().catch(() => {}); }, 0);
 })();
 </script>
 </body>
