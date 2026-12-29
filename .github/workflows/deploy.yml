@@ -1,0 +1,54 @@
+name: Deploy Japanese Card Studio
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/configure-pages@v5
+      - name: Bundle fixed-version dictionary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _site/vendor/kuromoji-0.1.2/build _site/vendor/kuromoji-0.1.2/dict
+          cp index.html _site/index.html
+          touch _site/.nojekyll
+          if [ -f CNAME ]; then cp CNAME _site/CNAME; fi
+          tmp=$(mktemp -d)
+          npm pack kuromoji@0.1.2 --ignore-scripts --pack-destination "$tmp" --registry=https://registry.npmjs.org
+          tar -xzf "$tmp/kuromoji-0.1.2.tgz" -C "$tmp"
+          dest=_site/vendor/kuromoji-0.1.2
+          cp "$tmp/package/build/kuromoji.js" "$dest/build/"
+          cp "$tmp/package/dict/"*.dat.gz "$dest/dict/"
+          cp "$tmp/package/LICENSE-2.0.txt" "$tmp/package/NOTICE.md" "$dest/"
+          for name in base cc check tid tid_map tid_pos unk unk_char unk_compat unk_invoke unk_map unk_pos; do
+            test -s "$dest/dict/$name.dat.gz"
+            gzip -t "$dest/dict/$name.dat.gz"
+          done
+          test -s "$dest/build/kuromoji.js"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
