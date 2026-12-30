@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#edf3ee">
-<title>日语制卡工作台 v1.4.6</title>
+<title>日语制卡工作台 v1.4.7</title>
 <style>
 :root{
   color-scheme:light;
@@ -612,6 +612,28 @@ function getGroupCoreReading(group) {
     : reading;
 }
 
+// Only one kana script is allowed; prolonged sound marks may accompany it.
+function isKanaOnlyCoreWord(value) {
+  const word = stripLeadingCorePlaceholder(value).normalize('NFKC');
+  return (/\p{Script=Hiragana}/u.test(word) && /^[\p{Script=Hiragana}ー]+$/u.test(word)) ||
+    (/\p{Script=Katakana}/u.test(word) && /^[\p{Script=Katakana}ー]+$/u.test(word));
+}
+
+// Track automatic activation separately from the user's explicit choice.
+function applyKanaTranslationMode(group, keyword) {
+  const toggle = group.querySelector('.translation-cloze-toggle');
+  if (isKanaOnlyCoreWord(keyword)) {
+    if (!toggle.checked) {
+      toggle.checked = true;
+      group._autoTranslationCloze = true;
+    }
+  } else if (group._autoTranslationCloze) {
+    toggle.checked = false;
+    group._autoTranslationCloze = false;
+  }
+  syncTranslationClozeMode(group);
+}
+
 function getGroupTranslationCloze(group) {
   return group ? group.querySelector('.translation-cloze-toggle').checked : false;
 }
@@ -1203,7 +1225,7 @@ function queueCoreReading(group, resetReading = true, immediate = false) {
   group._readingTimer = setTimeout(resolveReading, 350);
 }
 
-function createGroup(back = '', memberValues = [], coreWord = '', coreReading = '', coreReadingManual = false, rubyCloze = true, hanziCloze = true, translationCloze = false) {
+function createGroup(back = '', memberValues = [], coreWord = '', coreReading = '', coreReadingManual = false, rubyCloze = true, hanziCloze = true, translationCloze = false, autoTranslationCloze = undefined) {
   const fragment = $('groupTemplate').content.cloneNode(true);
   const group = fragment.querySelector('.group-card');
   group.dataset.groupId = `g${appState.nextGroupId++}`;
@@ -1222,7 +1244,14 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
   rubyClozeToggle.checked = rubyCloze !== false;
   hanziClozeToggle.checked = hanziCloze !== false;
   translationClozeToggle.checked = translationCloze === true;
-  syncTranslationClozeMode(group);
+  group._autoTranslationCloze = autoTranslationCloze === true && translationClozeToggle.checked;
+  let lastMatchingCoreWord = getGroupMatchingCoreWord(group);
+  // Migrate pre-v1.4.7 groups, while preserving explicit choices in new saves.
+  if (autoTranslationCloze === undefined || group._autoTranslationCloze) {
+    applyKanaTranslationMode(group, lastMatchingCoreWord);
+  } else {
+    syncTranslationClozeMode(group);
+  }
   const onBackInput = event => {
     if (event.isComposing) return;
     if (ensureGroupTrailingBlank(group)) {
@@ -1238,6 +1267,11 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
   backInput.addEventListener('blur', onBackInput);
   const onCoreInput = event => {
     if (event.isComposing) return;
+    const matchingCoreWord = getGroupMatchingCoreWord(group);
+    if (matchingCoreWord !== lastMatchingCoreWord) {
+      lastMatchingCoreWord = matchingCoreWord;
+      applyKanaTranslationMode(group, matchingCoreWord);
+    }
     queueCoreReading(group, true);
     updateGroup(group);
     updateSummary();
@@ -1261,6 +1295,7 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
     saveState();
   });
   translationClozeToggle.addEventListener('change', () => {
+    group._autoTranslationCloze = false;
     syncTranslationClozeMode(group);
     updateGroup(group);
     updateSummary();
@@ -1761,6 +1796,7 @@ function saveState() {
         rubyCloze: getSavedClozePreference(entry.querySelector('.ruby-cloze-toggle')),
         hanziCloze: getSavedClozePreference(entry.querySelector('.hanzi-cloze-toggle')),
         translationCloze: getGroupTranslationCloze(entry),
+        autoTranslationCloze: entry._autoTranslationCloze === true,
         examples: getCards(entry.querySelector('.group-examples')).map(card => ({ value: card.querySelector('textarea').value }))
       };
     });
@@ -1851,7 +1887,8 @@ function loadState() {
           entry.coreReadingManual === true,
           entry.rubyCloze !== false,
           entry.hanziCloze !== false,
-          entry.translationCloze === true
+          entry.translationCloze === true,
+          typeof entry.autoTranslationCloze === 'boolean' ? entry.autoTranslationCloze : undefined
         ));
       } else if (entry && typeof entry.value === 'string') {
         entries.append(createModule(entry.value));
