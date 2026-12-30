@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#edf3ee">
-<title>日语制卡工作台 v1.4.4</title>
+<title>日语制卡工作台 v1.4.6</title>
 <style>
 :root{
   color-scheme:light;
@@ -97,14 +97,16 @@ textarea::placeholder{color:#a69a86}
 .group-reading-status{margin:3px 1px 0;color:#766344;font-size:10px}
 .ruby-cloze-setting{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 8px;padding:5px 6px;border:1px solid #dfc16f;border-radius:6px;background:#f8e5ad}
 .ruby-cloze-control{display:inline-flex;align-items:center;justify-content:center;gap:6px;position:relative;min-width:52px;min-height:30px;padding:3px 7px;border:1px solid #e0c77e;border-radius:5px;background:#fff8e6;cursor:pointer;user-select:none;transition:background .14s,border-color .14s}
+.ruby-cloze-control.cloze-suspended{opacity:.5;cursor:not-allowed}
+.ruby-cloze-control.cloze-suspended:hover{background:#fff8e6;border-color:#e0c77e}
 .ruby-cloze-control:hover{background:#fffdf5;border-color:#c89a35}
 .cloze-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:20px;flex:none;color:#765016;font-family:inherit;font-size:17px;font-weight:800;line-height:1;letter-spacing:0}
-.ruby-cloze-toggle,.hanzi-cloze-toggle{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.ruby-cloze-toggle,.hanzi-cloze-toggle,.translation-cloze-toggle{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 .ruby-cloze-switch{width:27px;height:16px;position:relative;display:inline-block;flex:none;border-radius:99px;background:#c7bda7;transition:background .14s}
 .ruby-cloze-switch::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0002;transition:transform .14s}
-.ruby-cloze-toggle:checked + .ruby-cloze-switch,.hanzi-cloze-toggle:checked + .ruby-cloze-switch{background:#b9821c}
-.ruby-cloze-toggle:checked + .ruby-cloze-switch::after,.hanzi-cloze-toggle:checked + .ruby-cloze-switch::after{transform:translateX(11px)}
-.ruby-cloze-toggle:focus-visible + .ruby-cloze-switch,.hanzi-cloze-toggle:focus-visible + .ruby-cloze-switch{outline:2px solid #a87518;outline-offset:2px}
+.ruby-cloze-toggle:checked + .ruby-cloze-switch,.hanzi-cloze-toggle:checked + .ruby-cloze-switch,.translation-cloze-toggle:checked + .ruby-cloze-switch{background:#b9821c}
+.ruby-cloze-toggle:checked + .ruby-cloze-switch::after,.hanzi-cloze-toggle:checked + .ruby-cloze-switch::after,.translation-cloze-toggle:checked + .ruby-cloze-switch::after{transform:translateX(11px)}
+.ruby-cloze-toggle:focus-visible + .ruby-cloze-switch,.hanzi-cloze-toggle:focus-visible + .ruby-cloze-switch,.translation-cloze-toggle:focus-visible + .ruby-cloze-switch{outline:2px solid #a87518;outline-offset:2px}
 .text-value ruby rt{font-size:.58em;color:#775016}
 .group-back-input{min-height:54px;font-size:13px;background:#fff8e4;border-color:#d9bd78}
 .group-card textarea{background:#fff8e4;border-color:#d9bd78}
@@ -373,6 +375,11 @@ textarea::placeholder{color:#a69a86}
           <input class="hanzi-cloze-toggle" type="checkbox" checked aria-label="开启本例句组的汉字挖空" title="汉字挖空">
           <span class="ruby-cloze-switch" aria-hidden="true"></span>
         </label>
+        <label class="ruby-cloze-control" title="仅中文翻译挖空">
+          <span class="cloze-icon" aria-hidden="true">中</span>
+          <input class="translation-cloze-toggle" type="checkbox" aria-label="仅中文翻译挖空" title="仅中文翻译挖空">
+          <span class="ruby-cloze-switch" aria-hidden="true"></span>
+        </label>
         
       </div>
       <label class="group-back-label">共用背面字段</label>
@@ -586,16 +593,57 @@ function getGroupCoreWord(group) {
   return group ? group.querySelector('.group-core-input').value.trim() : '';
 }
 
+// Leading grammar placeholders belong to the displayed keyword, not its lexical form.
+function stripLeadingCorePlaceholder(value) {
+  return String(value || '').trim().replace(/^(?:(?:[~～〜…⋯]+|\.{2,})\s*)+/u, '');
+}
+
+function getGroupMatchingCoreWord(group) {
+  return stripLeadingCorePlaceholder(getGroupCoreWord(group));
+}
+
 function getGroupCoreReading(group) {
-  return group ? group.querySelector('.group-reading-input').value.trim() : '';
+  if (!group) return '';
+  const reading = group.querySelector('.group-reading-input').value.trim();
+  // Old saved readings may include the same leading placeholder. Ignore it
+  // for ruby alignment without changing the stored or manually edited field.
+  return getGroupMatchingCoreWord(group) !== getGroupCoreWord(group)
+    ? stripLeadingCorePlaceholder(reading)
+    : reading;
+}
+
+function getGroupTranslationCloze(group) {
+  return group ? group.querySelector('.translation-cloze-toggle').checked : false;
+}
+
+function getSavedClozePreference(toggle) {
+  return toggle.disabled ? toggle.dataset.preferredChecked === 'true' : toggle.checked;
+}
+
+function syncTranslationClozeMode(group) {
+  const translationOnly = getGroupTranslationCloze(group);
+  for (const toggle of group.querySelectorAll('.ruby-cloze-toggle,.hanzi-cloze-toggle')) {
+    if (translationOnly && !toggle.disabled) {
+      toggle.dataset.preferredChecked = String(toggle.checked);
+      toggle.checked = false;
+      toggle.disabled = true;
+    } else if (!translationOnly && toggle.disabled) {
+      toggle.checked = getSavedClozePreference(toggle);
+      toggle.disabled = false;
+      delete toggle.dataset.preferredChecked;
+    }
+    const label = toggle.closest('label');
+    label.classList.toggle('cloze-suspended', translationOnly);
+    label.title = translationOnly ? '仅中文翻译挖空模式下暂时停用' : toggle.title;
+  }
 }
 
 function getGroupRubyCloze(group) {
-  return group ? group.querySelector('.ruby-cloze-toggle').checked : false;
+  return group && !getGroupTranslationCloze(group) ? group.querySelector('.ruby-cloze-toggle').checked : false;
 }
 
 function getGroupHanziCloze(group) {
-  return group ? group.querySelector('.hanzi-cloze-toggle').checked : false;
+  return group && !getGroupTranslationCloze(group) ? group.querySelector('.hanzi-cloze-toggle').checked : false;
 }
 
 /* Anki field rendering and cloze composition */
@@ -791,7 +839,7 @@ function renderMorphologicalRuby(japanese, ranges, kanjiReadings, rubyCloze = tr
 }
 
 function ensureMorphologicalRuby(group, japanese, retry = false) {
-  const coreWord = getGroupCoreWord(group);
+  const coreWord = getGroupMatchingCoreWord(group);
   const reading = getGroupCoreReading(group);
   if (!group || !containsKanji(coreWord) || !japanese) return Promise.resolve([]);
 
@@ -850,7 +898,7 @@ function renderMorphologicalHanzi(japanese, ranges, hanziCloze) {
 }
 
 function buildJapaneseTextHtml(japanese, group) {
-  const coreWord = getGroupCoreWord(group);
+  const coreWord = getGroupMatchingCoreWord(group);
   const reading = getGroupCoreReading(group);
   const rubyCloze = getGroupRubyCloze(group);
   const hanziCloze = getGroupHanziCloze(group);
@@ -882,7 +930,7 @@ function buildJapaneseTextHtml(japanese, group) {
 function buildTextFieldHtml(japanese, translation, group) {
   let formattedTranslation = escapeHtml(translation);
 
-  if (!group) {
+  if (!group || getGroupTranslationCloze(group)) {
     formattedTranslation = `{{c1::${formattedTranslation}}}`;
   } else {
     if (getGroupRubyCloze(group)) {
@@ -1090,7 +1138,7 @@ function setCoreReadingStatus(group, message) {
 }
 
 function queueCoreReading(group, resetReading = true, immediate = false) {
-  const coreWord = getGroupCoreWord(group);
+  const coreWord = getGroupMatchingCoreWord(group);
   const readingField = group.querySelector('.group-reading-field');
   const readingInput = group.querySelector('.group-reading-input');
   const request = Number(group.dataset.readingRequest || 0) + 1;
@@ -1116,7 +1164,7 @@ function queueCoreReading(group, resetReading = true, immediate = false) {
       : '已手动清空读音，不添加注音。');
     return;
   }
-  if (readingInput.value.trim()) {
+  if (getGroupCoreReading(group)) {
     setCoreReadingStatus(group, '');
     return;
   }
@@ -1127,7 +1175,7 @@ function queueCoreReading(group, resetReading = true, immediate = false) {
       const tokenizer = await getJapaneseTokenizer();
       if (!group.isConnected ||
           group.dataset.readingRequest !== String(request) ||
-          getGroupCoreWord(group) !== coreWord ||
+          getGroupMatchingCoreWord(group) !== coreWord ||
           readingInput.dataset.manual === 'true') return;
 
       const reading = getTokenizedHiraganaReading(coreWord, tokenizer);
@@ -1143,7 +1191,7 @@ function queueCoreReading(group, resetReading = true, immediate = false) {
     } catch (error) {
       if (!group.isConnected ||
           group.dataset.readingRequest !== String(request) ||
-          getGroupCoreWord(group) !== coreWord ||
+          getGroupMatchingCoreWord(group) !== coreWord ||
           readingInput.dataset.manual === 'true') return;
       setCoreReadingStatus(group, '自动识别失败，可手动填写读音或再次导出重试。');
       updateGroup(group);
@@ -1155,7 +1203,7 @@ function queueCoreReading(group, resetReading = true, immediate = false) {
   group._readingTimer = setTimeout(resolveReading, 350);
 }
 
-function createGroup(back = '', memberValues = [], coreWord = '', coreReading = '', coreReadingManual = false, rubyCloze = true, hanziCloze = true) {
+function createGroup(back = '', memberValues = [], coreWord = '', coreReading = '', coreReadingManual = false, rubyCloze = true, hanziCloze = true, translationCloze = false) {
   const fragment = $('groupTemplate').content.cloneNode(true);
   const group = fragment.querySelector('.group-card');
   group.dataset.groupId = `g${appState.nextGroupId++}`;
@@ -1165,6 +1213,7 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
   const readingField = group.querySelector('.group-reading-field');
   const rubyClozeToggle = group.querySelector('.ruby-cloze-toggle');
   const hanziClozeToggle = group.querySelector('.hanzi-cloze-toggle');
+  const translationClozeToggle = group.querySelector('.translation-cloze-toggle');
   backInput.value = back;
   coreInput.value = coreWord;
   readingInput.value = coreReading;
@@ -1172,6 +1221,8 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
   readingField.classList.toggle('hidden', !containsKanji(coreWord));
   rubyClozeToggle.checked = rubyCloze !== false;
   hanziClozeToggle.checked = hanziCloze !== false;
+  translationClozeToggle.checked = translationCloze === true;
+  syncTranslationClozeMode(group);
   const onBackInput = event => {
     if (event.isComposing) return;
     if (ensureGroupTrailingBlank(group)) {
@@ -1205,6 +1256,12 @@ function createGroup(back = '', memberValues = [], coreWord = '', coreReading = 
     saveState();
   });
   hanziClozeToggle.addEventListener('change', () => {
+    updateGroup(group);
+    updateSummary();
+    saveState();
+  });
+  translationClozeToggle.addEventListener('change', () => {
+    syncTranslationClozeMode(group);
     updateGroup(group);
     updateSummary();
     saveState();
@@ -1701,8 +1758,9 @@ function saveState() {
         coreWord: entry.querySelector('.group-core-input').value,
         coreReading: entry.querySelector('.group-reading-input').value,
         coreReadingManual: entry.querySelector('.group-reading-input').dataset.manual === 'true',
-        rubyCloze: entry.querySelector('.ruby-cloze-toggle').checked,
-        hanziCloze: entry.querySelector('.hanzi-cloze-toggle').checked,
+        rubyCloze: getSavedClozePreference(entry.querySelector('.ruby-cloze-toggle')),
+        hanziCloze: getSavedClozePreference(entry.querySelector('.hanzi-cloze-toggle')),
+        translationCloze: getGroupTranslationCloze(entry),
         examples: getCards(entry.querySelector('.group-examples')).map(card => ({ value: card.querySelector('textarea').value }))
       };
     });
@@ -1792,7 +1850,8 @@ function loadState() {
           typeof entry.coreReading === 'string' ? entry.coreReading : '',
           entry.coreReadingManual === true,
           entry.rubyCloze !== false,
-          entry.hanziCloze !== false
+          entry.hanziCloze !== false,
+          entry.translationCloze === true
         ));
       } else if (entry && typeof entry.value === 'string') {
         entries.append(createModule(entry.value));
@@ -1813,7 +1872,7 @@ function exportSignature() {
     const reading = entry.querySelector('.group-reading-input');
     return [entry.dataset.groupId, getGroupCoreWord(entry), getGroupBack(entry),
       reading.dataset.manual === 'true' ? reading.value : null,
-      getGroupRubyCloze(entry), getGroupHanziCloze(entry),
+      getGroupRubyCloze(entry), getGroupHanziCloze(entry), getGroupTranslationCloze(entry),
       getCards(entry.querySelector('.group-examples'))
         .filter(card => card.querySelector('textarea').value.trim())
         .map(card => [card.dataset.id, card.querySelector('textarea').value])];
@@ -1899,10 +1958,10 @@ async function exportAll() {
       const group = getGroupForCard(card);
       if (!group) return false;
       const data = getCardValidation(card);
-      const key = getMorphRubyCacheKey(getGroupCoreWord(group), getGroupCoreReading(group), data.jp);
+      const key = getMorphRubyCacheKey(getGroupMatchingCoreWord(group), getGroupCoreReading(group), data.jp);
       const readingInput = group.querySelector('.group-reading-input');
-      return group._morphRubyErrors?.has(key) || (containsKanji(getGroupCoreWord(group)) &&
-        readingInput.dataset.manual !== 'true' && (!readingInput.value.trim() || containsKanji(readingInput.value)));
+      return group._morphRubyErrors?.has(key) || (containsKanji(getGroupMatchingCoreWord(group)) &&
+        readingInput.dataset.manual !== 'true' && (!getGroupCoreReading(group) || containsKanji(getGroupCoreReading(group))));
     });
 
     setGlobalStatus(
